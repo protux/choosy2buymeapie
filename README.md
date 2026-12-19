@@ -8,7 +8,7 @@ beider Apps und kann kaputtgehen, wenn Choosy oder Buy Me a Pie etwas ändern.
 
 ## Benutzung (Web-App)
 
-1. Seite öffnen (GitHub Pages), auf dem Handy am besten „Zum Startbildschirm hinzufügen“.
+1. **https://choosy2bmap.nischwan.de** öffnen, auf dem Handy am besten „Zum Startbildschirm hinzufügen“.
 2. Mit Choosy-E-Mail/Passwort und Buy-Me-a-Pie-Login/PIN anmelden.
    Optional „Angemeldet bleiben“ – dann verbindet sich die Seite beim Öffnen automatisch.
    Zusätzlich lässt sich die gespeicherte Anmeldung mit der **Gerätesperre** schützen
@@ -93,9 +93,8 @@ mittendrin ab, ist nichts verloren: erneut übertragen macht an der Stelle weite
   `api.choosy-app.com`, der Choosy-Anmeldung (Google Firebase) und `api.buymeapie.com`
   sprechen. Selbst eingeschleuster Code könnte die Daten nicht anderswohin schicken.
   Artikelnamen werden nur als Text eingefügt, nie als HTML.
-- **Eigene Domain empfohlen:** Auf `<name>.github.io` teilen sich alle GitHub-Pages-Projekte
-  dieses Accounts denselben Browser-Speicher. Mit einer eigenen Subdomain
-  (Settings → Pages → Custom domain) ist die App davon getrennt.
+- **Eigene Domain:** Die App läuft unter `choosy2bmap.nischwan.de` und hat damit ihren
+  eigenen, von anderen GitHub-Pages-Projekten (`<name>.github.io`) getrennten Browser-Speicher.
 - Wer das entsperrte Gerät in der Hand hat, kann die gespeicherten Daten über die
   Entwicklertools auslesen – wie bei jeder Web-App, die angemeldet bleibt.
 - Der Firebase-Schlüssel im Code ist der öffentliche Web-Key der Choosy-App, kein Geheimnis.
@@ -109,8 +108,19 @@ npm test           # Unit-Tests der Abgleich-Logik
 npm run build      # statische Seite nach dist/
 ```
 
-Deployment: Push auf `main` → GitHub Action baut und veröffentlicht auf GitHub Pages
-(Repository → Settings → Pages → Source: „GitHub Actions“).
+### Deployment
+
+Push auf `main` → GitHub Action (`.github/workflows/deploy.yml`) testet, baut und
+veröffentlicht auf GitHub Pages unter **https://choosy2bmap.nischwan.de**.
+Pull Requests werden nur getestet und gebaut, nicht veröffentlicht.
+
+Einrichtung (einmalig, bereits erledigt):
+- Repository → Settings → Pages → Source: „GitHub Actions“, Custom domain: `choosy2bmap.nischwan.de`,
+  „Enforce HTTPS“ an
+- DNS: `choosy2bmap.nischwan.de` CNAME → `protux.github.io`
+- Die Umgebung `github-pages` erlaubt Deployments nur vom Branch `main`.
+
+Das Repository verwendet SHA-256 als Objektformat (`actions/checkout` ≥ v6.0.3 nötig).
 
 ### Kommandozeile
 
