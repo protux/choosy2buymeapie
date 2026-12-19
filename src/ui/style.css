@@ -206,20 +206,84 @@ button.link {
   color: var(--warn);
 }
 
-.status {
-  border-radius: var(--radius);
-  padding: 12px 16px;
-  margin-bottom: 16px;
+/* Statusleiste: bleibt beim Scrollen oben sichtbar */
+.statusbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
   display: flex;
   align-items: center;
   gap: 10px;
-}
-.status.busy {
+  margin: 0 -16px 16px;
+  padding: max(10px, env(safe-area-inset-top)) 16px 10px;
+  border-bottom: 1px solid var(--line);
   background: var(--card);
-  border: 1px solid var(--line);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.08);
 }
-.status.ok {
+.statusbar .text {
+  flex: 1;
+}
+.statusbar.ok {
   background: var(--ok-bg);
+}
+.statusbar.error {
+  background: var(--error-bg);
+  border-bottom-color: var(--error-line);
+}
+.statusbar .icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: var(--accent-text);
+  background: var(--accent);
+}
+.statusbar.error .icon {
+  background: var(--delete);
+}
+.statusbar button.link {
+  flex: none;
+  padding: 4px;
+}
+.statusbar button.close {
+  font-size: 1.3rem;
+  line-height: 1;
+  text-decoration: none;
+}
+
+/* Schritte beim Verbinden */
+.steps {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.steps li {
+  display: grid;
+  grid-template-columns: 22px 1fr;
+  align-items: center;
+  column-gap: 10px;
+  padding: 8px 0;
+}
+.steps li.pending {
+  color: var(--muted);
+}
+.steps li.failed {
+  color: var(--delete);
+}
+.steps .mark {
+  text-align: center;
+  font-weight: 700;
+}
+.steps li.done .mark {
+  color: var(--add);
+}
+.steps small {
+  grid-column: 2;
+  color: var(--muted);
 }
 
 .spinner {
@@ -340,4 +404,20 @@ footer {
 
 .card.device p {
   margin: 0 0 12px;
+}
+
+/* Knopf, der gerade arbeitet: nicht ausgegraut, sondern mit Spinner */
+button.working:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+button.working {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+button.working .spinner {
+  border-color: rgb(255 255 255 / 0.4);
+  border-top-color: currentColor;
 }

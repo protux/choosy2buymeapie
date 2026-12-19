@@ -64,9 +64,66 @@ interface Session {
 
 const settings: Settings = loadSettings();
 let session: Session | undefined;
+/** Text für die Statusleiste, solange etwas läuft ('' = nichts läuft). */
 let busy = '';
+/** Was gerade läuft – damit der auslösende Knopf selbst Fortschritt zeigt. */
+let busyAction: 'connect' | 'refresh' | 'transfer' | 'list' | 'protect' | undefined;
+let transferProgress: { done: number; total: number } | undefined;
 let error: { err: AppError; report: string } | undefined;
 let notice = '';
+
+// Schritte beim Verbinden – werden statt des Anmeldeformulars angezeigt
+type StepKey = 'unlock' | 'choosyLogin' | 'bmapLogin' | 'choosyData' | 'bmapLists' | 'target';
+type StepState = 'pending' | 'running' | 'done' | 'failed';
+let steps: Map<StepKey, StepState> | undefined;
+
+function stepLabel(key: StepKey): string {
+  switch (key) {
+    case 'unlock':
+      return 'Gerätesperre bestätigen';
+    case 'choosyLogin':
+      return 'Bei Choosy anmelden';
+    case 'bmapLogin':
+      return 'Bei Buy Me a Pie anmelden';
+    case 'choosyData':
+      return 'Einkäufe und Artikel aus Choosy laden';
+    case 'bmapLists':
+      return 'Listen aus Buy Me a Pie laden';
+    case 'target': {
+      const name = listName();
+      return name ? `Ziel-Liste „${name}“ laden` : 'Ziel-Liste laden';
+    }
+  }
+}
+
+function startSteps(keys: StepKey[]) {
+  steps = new Map(keys.map((k) => [k, 'pending']));
+}
+
+/** Verfolgt einen Schritt: läuft → erledigt / fehlgeschlagen, und aktualisiert die Anzeige. */
+async function track<T>(key: StepKey, p: Promise<T>): Promise<T> {
+  steps?.set(key, 'running');
+  updateBusyFromSteps();
+  try {
+    const r = await p;
+    steps?.set(key, 'done');
+    return r;
+  } catch (e) {
+    steps?.set(key, 'failed');
+    throw e;
+  } finally {
+    updateBusyFromSteps();
+  }
+}
+
+function updateBusyFromSteps() {
+  if (!steps) return;
+  const all = [...steps.values()];
+  const done = all.filter((s) => s === 'done').length;
+  const running = [...steps].find(([, s]) => s === 'running')?.[0];
+  if (running) busy = `${stepLabel(running)} … (${done + 1} von ${all.length})`;
+  render();
+}
 /** Eingetippte Geheimnisse bis zum erfolgreichen Login (nur im Speicher). */
 const draft = { password: '', pin: '' };
 /** Anmeldung der laufenden Sitzung (nur im Speicher) – für Sperre ein/aus. */
@@ -91,8 +148,9 @@ function setError(e: unknown, step: string) {
   };
 }
 
-async function run(label: string, step: string, fn: () => Promise<void>) {
+async function run(action: NonNullable<typeof busyAction>, label: string, step: string, fn: () => Promise<void>) {
   busy = label;
+  busyAction = action;
   error = undefined;
   notice = '';
   render();
@@ -102,6 +160,9 @@ async function run(label: string, step: string, fn: () => Promise<void>) {
     setError(e, step);
   } finally {
     busy = '';
+    busyAction = undefined;
+    steps = undefined;
+    transferProgress = undefined;
     render();
   }
 }
@@ -118,8 +179,15 @@ type LoginSource = 'password' | 'saved' | 'unlocked';
 const STALE_LOGIN = new Set(['CHOOSY_SESSION_EXPIRED', 'BMAP_LOGIN_INVALID', 'LOCK_DECRYPT_FAILED', 'LOCK_WRONG_DOMAIN']);
 const errorCode = (e: unknown) => (e instanceof AppError ? e.details.code : '');
 
+function connectSteps(withUnlock: boolean): StepKey[] {
+  const keys: StepKey[] = ['choosyLogin', 'bmapLogin', 'choosyData', 'bmapLists'];
+  if (settings.listId) keys.push('target');
+  return withUnlock ? ['unlock', ...keys] : keys;
+}
+
 function connect(cred: ChoosyCredential, pin: string, source: LoginSource) {
-  return run('Verbinde mit Choosy und Buy Me a Pie …', 'Verbinden', () => doConnect(cred, pin, source));
+  startSteps(connectSteps(false));
+  return run('connect', 'Verbinde …', 'Verbinden', () => doConnect(cred, pin, source));
 }
 
 /**
@@ -130,9 +198,10 @@ function connect(cred: ChoosyCredential, pin: string, source: LoginSource) {
 function unlockAndConnect(auto: boolean) {
   const locked = loadLocked();
   if (!locked) return Promise.resolve();
-  return run('Entsperren …', 'Entsperren', async () => {
+  startSteps(connectSteps(true));
+  return run('connect', 'Bitte Fingerabdruck, Gesicht oder Geräte-PIN bestätigen …', 'Entsperren', async () => {
     try {
-      const secrets = await unlock(locked);
+      const secrets = await track('unlock', unlock(locked));
       await doConnect({ refreshToken: secrets.choosyRefreshToken }, secrets.bmapPin, 'unlocked');
     } catch (e) {
       if (STALE_LOGIN.has(errorCode(e))) storeLogin();
@@ -147,10 +216,13 @@ async function doConnect(cred: ChoosyCredential, pin: string, source: LoginSourc
   let bmap: BmapClient;
   try {
     [choosy, bmap] = await Promise.all([
-      'refreshToken' in cred
-        ? ChoosyClient.resume(cred.refreshToken)
-        : ChoosyClient.login(settings.choosyEmail, cred.password),
-      BmapClient.login(settings.bmapUser, pin),
+      track(
+        'choosyLogin',
+        'refreshToken' in cred
+          ? ChoosyClient.resume(cred.refreshToken)
+          : ChoosyClient.login(settings.choosyEmail, cred.password),
+      ),
+      track('bmapLogin', BmapClient.login(settings.bmapUser, pin)),
     ]);
   } catch (e) {
     // Gespeicherte Daten, die nicht mehr funktionieren, sofort vergessen
@@ -169,22 +241,28 @@ async function doConnect(cred: ChoosyCredential, pin: string, source: LoginSourc
   }
   showPasswordLogin = false;
   Object.assign(draft, { password: '', pin: '' });
-  const [lists, snapshot] = await Promise.all([bmap.lists(), loadChoosy(choosy)]);
-  session = {
+  const [lists, snapshot] = await Promise.all([track('bmapLists', bmap.lists()), track('choosyData', loadChoosy(choosy))]);
+  const pending: Session = {
     choosy,
     bmap,
     lists,
     snapshot,
     selected: selectDefaultTrips(snapshot.trips, todayLocal(), settings.days),
   };
-  if (!lists.some((l) => l.id === settings.listId)) settings.listId = '';
-  await loadTarget();
+  if (!lists.some((l) => l.id === settings.listId)) {
+    settings.listId = '';
+    steps?.delete('target');
+  }
+  // Ziel-Liste laden, bevor die Sitzung angezeigt wird – sonst blitzt eine leere Vorschau auf
+  if (settings.listId) pending.bmapItems = await track('target', pending.bmap.items(settings.listId));
+  session = pending;
+  recompute();
 }
 
 function protect() {
   const login = currentLogin;
   if (!login) return;
-  return run('Gerätesperre einrichten …', 'Gerätesperre einrichten', async () => {
+  return run('protect', 'Bitte Fingerabdruck, Gesicht oder Geräte-PIN bestätigen …', 'Gerätesperre einrichten', async () => {
     const userId = settings.lockUserId ? fromB64(settings.lockUserId) : randomBytes(16);
     settings.lockUserId = toB64(userId);
     saveSettings(settings);
@@ -218,7 +296,7 @@ function recompute() {
 async function refresh() {
   if (!session) return;
   const s = session;
-  await run('Lade aktuelle Daten …', 'Aktualisieren', async () => {
+  await run('refresh', 'Lade aktuelle Daten aus Choosy und Buy Me a Pie …', 'Aktualisieren', async () => {
     const [lists, snapshot] = await Promise.all([s.bmap.lists(), loadChoosy(s.choosy)]);
     // Auswahl beibehalten, neue Einkäufe nach Standardregel ergänzen
     const known = new Set(s.snapshot.trips.map((t) => t.id));
@@ -239,12 +317,14 @@ async function transfer() {
   const listId = settings.listId;
   const actions = s.preview.actions;
   const total = actions.filter(isChange).length;
-  await run(`Übertrage 0 von ${total} …`, 'Übertragen', async () => {
+  transferProgress = { done: 0, total };
+  await run('transfer', `Übertrage nach „${listName()}“ … (0 von ${total})`, 'Übertragen', async () => {
     try {
       const result = await applyActions(s.bmap, listId, actions, loadState(listId), {
         onState: saveState,
         onProgress: (done) => {
-          busy = `Übertrage ${done} von ${total} …`;
+          transferProgress = { done, total };
+          busy = `Übertrage nach „${listName()}“ … (${done} von ${total})`;
           render();
         },
       });
@@ -284,15 +364,98 @@ function render() {
   const focusId = active?.id;
   const parts: Child[] = [
     h('header', { class: 'top' }, h('h1', {}, 'Choosy ', h('span', { class: 'arrow' }, '→'), ' Buy Me a Pie')),
-    busy ? h('div', { class: 'status busy', role: 'status' }, h('span', { class: 'spinner' }), busy) : null,
-    notice ? h('div', { class: 'status ok', role: 'status' }, notice) : null,
+    renderStatusBar(),
     error ? renderError() : null,
-    session ? renderSession(session) : loadLocked() && settings.remember && !showPasswordLogin ? renderUnlock() : renderLogin(),
+    renderMain(),
     session ? renderDevice() : null,
     renderFooter(),
   ];
   root.replaceChildren(...parts.filter((p): p is Node | string => Boolean(p)));
   if (focusId) document.getElementById(focusId)?.focus();
+}
+
+function renderMain() {
+  if (busyAction === 'connect' && steps) return renderConnecting();
+  if (session) return renderSession(session);
+  if (loadLocked() && settings.remember && !showPasswordLogin) return renderUnlock();
+  return renderLogin();
+}
+
+/**
+ * Statusleiste, die beim Scrollen oben sichtbar bleibt: zeigt, was gerade
+ * läuft, was geklappt hat oder dass ein Fehler aufgetreten ist.
+ */
+function renderStatusBar() {
+  let content: Child[];
+  let cls: string;
+  if (busy) {
+    cls = 'busy';
+    content = [h('span', { class: 'spinner', 'aria-hidden': 'true' }), h('span', { class: 'text' }, busy)];
+  } else if (error) {
+    cls = 'error';
+    content = [
+      h('span', { class: 'icon', 'aria-hidden': 'true' }, '!'),
+      h('span', { class: 'text' }, error.err.userMessage),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'link',
+          on: { click: () => document.getElementById('error-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }) },
+        },
+        'Details',
+      ),
+    ];
+  } else if (notice) {
+    cls = 'ok';
+    content = [
+      h('span', { class: 'icon', 'aria-hidden': 'true' }, '✓'),
+      h('span', { class: 'text' }, notice),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'link close',
+          'aria-label': 'Meldung schließen',
+          on: {
+            click: () => {
+              notice = '';
+              render();
+            },
+          },
+        },
+        '×',
+      ),
+    ];
+  } else {
+    return null;
+  }
+  return h('div', { class: `statusbar ${cls}`, role: cls === 'error' ? 'alert' : 'status', 'aria-live': 'polite' }, ...content);
+}
+
+/** Ansicht während des Verbindens: welche Schritte laufen, welche erledigt sind. */
+function renderConnecting() {
+  const icon: Record<StepState, string> = { pending: '○', running: '', done: '✓', failed: '✗' };
+  return h(
+    'section',
+    { class: 'card' },
+    h('h2', {}, steps!.has('unlock') ? 'Entsperren und verbinden' : 'Verbinden'),
+    h(
+      'ol',
+      { class: 'steps' },
+      ...[...steps!].map(([key, state]) =>
+        h(
+          'li',
+          { class: state },
+          state === 'running' ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : h('span', { class: 'mark', 'aria-hidden': 'true' }, icon[state]),
+          h('span', {}, stepLabel(key)),
+          key === 'unlock' && state === 'running'
+            ? h('small', {}, 'Bitte Fingerabdruck, Gesicht oder Geräte-PIN bestätigen.')
+            : null,
+        ),
+      ),
+    ),
+  );
 }
 
 function renderError() {
@@ -313,7 +476,7 @@ function renderError() {
   }, 'Fehlerbericht kopieren');
   return h(
     'section',
-    { class: 'card error', role: 'alert' },
+    { class: 'card error', id: 'error-card' },
     h('h2', {}, 'Das hat nicht geklappt'),
     h('p', {}, err.userMessage),
     h('p', { class: 'muted' }, 'Fehlercode: ', h('code', {}, err.details.code), err.details.step ? ` · Schritt: ${err.details.step}` : ''),
@@ -351,7 +514,7 @@ function renderLogin() {
       },
     },
     h('h2', {}, 'Anmelden'),
-    secrets && settings.remember
+    secrets && settings.remember && !busy
       ? h(
           'div',
           { class: 'resume' },
@@ -399,7 +562,7 @@ function renderSession(s: Session) {
         change: (e) => {
           settings.listId = (e.target as HTMLSelectElement).value;
           saveSettings(settings);
-          void run('Lade Liste …', 'Zielliste laden', loadTarget);
+          void run('list', `Lade „${listName()}“ …`, 'Zielliste laden', loadTarget);
         },
       },
     },
@@ -507,8 +670,32 @@ function renderPreview(p: Preview) {
     h(
       'div',
       { class: 'actions' },
-      h('button', { type: 'button', disabled: Boolean(busy) || changes === 0, on: { click: () => void transfer() } }, changes ? `${changes} ${changes === 1 ? 'Änderung' : 'Änderungen'} übertragen` : 'Nichts zu tun'),
-      h('button', { type: 'button', class: 'secondary', disabled: Boolean(busy), on: { click: () => void refresh() } }, 'Neu laden'),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: transferProgress ? 'working' : '',
+          disabled: Boolean(busy) || changes === 0,
+          on: { click: () => void transfer() },
+        },
+        transferProgress ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : null,
+        transferProgress
+          ? `Übertrage ${transferProgress.done} von ${transferProgress.total} …`
+          : changes
+            ? `${changes} ${changes === 1 ? 'Änderung' : 'Änderungen'} übertragen`
+            : 'Nichts zu tun',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: busyAction === 'refresh' ? 'secondary working' : 'secondary',
+          disabled: Boolean(busy),
+          on: { click: () => void refresh() },
+        },
+        busyAction === 'refresh' ? h('span', { class: 'spinner', 'aria-hidden': 'true' }) : null,
+        busyAction === 'refresh' ? 'Lädt …' : 'Neu laden',
+      ),
     ),
   );
 }
