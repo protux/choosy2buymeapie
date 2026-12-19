@@ -1,0 +1,24 @@
+{
+  "name": "choosy-to-bmap",
+  "private": true,
+  "version": "0.3.0",
+  "description": "Überträgt Einkaufslisten aus Choosy nach Buy Me a Pie",
+  "type": "module",
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "sync": "node scripts/sync-cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.0.0",
+    "vitest": "^3.2.0"
+  }
+}

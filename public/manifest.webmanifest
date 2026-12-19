@@ -1,0 +1,12 @@
+{
+  "name": "Choosy → Buy Me a Pie",
+  "short_name": "Choosy→Pie",
+  "description": "Überträgt die Choosy-Einkaufsliste nach Buy Me a Pie",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6f4ef",
+  "theme_color": "#2f6f4f",
+  "lang": "de",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
